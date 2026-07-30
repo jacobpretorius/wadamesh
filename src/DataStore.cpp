@@ -3,6 +3,7 @@
 #include "DataStore.h"
 #if defined(ESP32)
 #include <SD.h>
+#include <esp_task_wdt.h>                  // feed the dog inside the begin() SPIFFS->SD copy loop
 #include "helpers/esp32/WdtHeavyGuard.h"   // suspend core-0 idle WDT during the (SPIFFS-GC-prone) contact write
 #endif
 #if defined(HAS_TANMATSU) || defined(HAS_TDISPLAY_P4)
@@ -95,8 +96,17 @@ void DataStore::begin() {
       if (ok) {
         uint8_t buf[256];
         int n;
+        size_t since_feed = 0;
         while ((n = in.read(buf, sizeof(buf))) > 0) {
           if (out.write(buf, (size_t)n) != (size_t)n) { ok = false; break; }
+          // Feed the task-WDT mid-file. This runs on loopTask inside setup(), and a
+          // multi-thousand-contact /contacts3 copied 256 bytes at a time onto a slow
+          // or cold SD card can outlast the 20 s esp_task_wdt grace — the dog then
+          // panics with BOTH idle tasks starved (CPU0=IDLE0 CPU1=IDLE1), which is
+          // exactly the reset reason the firmware's own crash sidecar recorded.
+          // meshcomodMigrateSpiffsToSd() already does this every 32 KB; match it.
+          since_feed += (size_t)n;
+          if (since_feed >= 32768) { esp_task_wdt_reset(); since_feed = 0; }
         }
       }
       if (in)  in.close();

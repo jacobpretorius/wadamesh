@@ -223,8 +223,16 @@ bool meshcomodMigrateSpiffsToSd(bool force) {
   File root = SPIFFS.open("/");
   for (File f = root.openNextFile(); f; f = root.openNextFile()) {
     if (f.isDirectory()) { f.close(); continue; }
-    // SPIFFS is flat: name() is the full path ("/identity/_main.id", "/prefs/touch.kv", ...)
-    const char* sp = f.name();
+    // SPIFFS is flat, but arduino-esp32 2.x does NOT hand back the flat name here:
+    // VFSFileImpl::name() returns pathToFileName(path()) — the BASENAME ("_main.id",
+    // "touch.kv", "<blobkey>") — while path() returns the full stored path
+    // ("/identity/_main.id"). Reading name() built src as "/_main.id" / "/<blobkey>",
+    // which matches no SPIFFS file, so EVERY copy failed: the card ended up with a
+    // tree of 0-byte files at flattened names, /meshcomod/identity/ stayed empty, and
+    // identity_ok never went true. The caller then re-armed the migration on every
+    // boot (its landed-check is SD.exists("/meshcomod/identity/_main.id")) and
+    // eventually wedged mid-copy — the GH #142/#148 boot-screen hang. Use path().
+    const char* sp = f.path();
     char src[96];
     snprintf(src, sizeof src, "%s%s", sp[0] == '/' ? "" : "/", sp);
     char dst[112];
